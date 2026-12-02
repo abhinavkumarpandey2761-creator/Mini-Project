@@ -1,0 +1,289 @@
+#include <iostream>
+#include <iomanip>
+#include <string>
+#include <vector>
+#include <memory>
+#include <limits>
+#include <exception>
+
+using namespace std;
+
+class BankException : public exception {
+protected:
+    string message;
+public:
+    explicit BankException(const string& msg) : message(msg) {}
+    const char* what() const noexcept override { return message.c_str(); }
+};
+
+class InvalidAmountException : public BankException {
+public:
+    InvalidAmountException() : BankException("Amount must be greater than zero.") {}
+};
+
+class InsufficientFundsException : public BankException {
+public:
+    explicit InsufficientFundsException(const string& detail)
+        : BankException("Insufficient funds: " + detail) {}
+};
+
+class AccountNotFoundException : public BankException {
+public:
+    explicit AccountNotFoundException(int accNo)
+        : BankException("Account " + to_string(accNo) + " not found.") {}
+};
+
+class DuplicateAccountException : public BankException {
+public:
+    explicit DuplicateAccountException(int accNo)
+        : BankException("Account " + to_string(accNo) + " already exists.") {}
+};
+
+class Account {
+private:
+    int    accountNumber;
+    string holderName;
+    double balance;
+
+protected:
+
+    void setBalance(double newBalance) { balance = newBalance; }
+
+public:
+    Account(int accNo, const string& name, double openingBalance)
+        : accountNumber(accNo), holderName(name), balance(openingBalance) {
+        if (openingBalance < 0) throw InvalidAmountException();
+    }
+
+    virtual ~Account() = default;
+
+    int    getAccountNumber() const { return accountNumber; }
+    string getHolderName()    const { return holderName; }
+    double getBalance()       const { return balance; }
+
+    void deposit(double amount) {
+        if (amount <= 0) throw InvalidAmountException();
+        balance += amount;
+    }
+
+    virtual void withdraw(double amount) = 0;
+    virtual string getAccountType() const = 0;
+    virtual void applyMonthEnd() = 0;
+
+    virtual void display() const {
+        cout << left  << setw(10) << accountNumber
+             << setw(22) << holderName
+             << setw(12) << getAccountType()
+             << right << fixed << setprecision(2)
+             << setw(14) << balance << '\n';
+    }
+};
+
+class SavingsAccount : public Account {
+private:
+    static constexpr double MIN_BALANCE   = 500.0;
+    static constexpr double INTEREST_RATE = 0.04;
+public:
+    SavingsAccount(int accNo, const string& name, double opening)
+        : Account(accNo, name, opening) {
+        if (opening < MIN_BALANCE)
+            throw InsufficientFundsException("opening balance must be at least Rs. 500.");
+    }
+
+    void withdraw(double amount) override {
+        if (amount <= 0) throw InvalidAmountException();
+        if (getBalance() - amount < MIN_BALANCE)
+            throw InsufficientFundsException("Savings account must keep a minimum of Rs. 500.");
+        setBalance(getBalance() - amount);
+    }
+
+    string getAccountType() const override { return "Savings"; }
+
+    void applyMonthEnd() override {
+        double interest = getBalance() * INTEREST_RATE / 12.0;
+        setBalance(getBalance() + interest);
+        cout << "  Interest of Rs. " << fixed << setprecision(2) << interest
+             << " credited to account " << getAccountNumber() << ".\n";
+    }
+};
+
+class CurrentAccount : public Account {
+private:
+    static constexpr double OVERDRAFT_LIMIT = 10000.0;
+    static constexpr double SERVICE_CHARGE  = 100.0;
+public:
+    CurrentAccount(int accNo, const string& name, double opening)
+        : Account(accNo, name, opening) {}
+
+    void withdraw(double amount) override {
+        if (amount <= 0) throw InvalidAmountException();
+        if (getBalance() - amount < -OVERDRAFT_LIMIT)
+            throw InsufficientFundsException("overdraft limit of Rs. 10000 exceeded.");
+        setBalance(getBalance() - amount);
+    }
+
+    string getAccountType() const override { return "Current"; }
+
+    void applyMonthEnd() override {
+        setBalance(getBalance() - SERVICE_CHARGE);
+        cout << "  Service charge of Rs. " << fixed << setprecision(2) << SERVICE_CHARGE
+             << " debited from account " << getAccountNumber() << ".\n";
+    }
+};
+
+class Bank {
+private:
+    vector<unique_ptr<Account>> accounts;
+
+    Account* findAccount(int accNo) {
+        for (auto& acc : accounts)
+            if (acc->getAccountNumber() == accNo) return acc.get();
+        throw AccountNotFoundException(accNo);
+    }
+
+    bool exists(int accNo) const {
+        for (const auto& acc : accounts)
+            if (acc->getAccountNumber() == accNo) return true;
+        return false;
+    }
+
+public:
+    void openAccount(int type, int accNo, const string& name, double opening) {
+        if (exists(accNo)) throw DuplicateAccountException(accNo);
+        if (type == 1)
+            accounts.push_back(make_unique<SavingsAccount>(accNo, name, opening));
+        else
+            accounts.push_back(make_unique<CurrentAccount>(accNo, name, opening));
+    }
+
+    void deposit(int accNo, double amount)  { findAccount(accNo)->deposit(amount); }
+    void withdraw(int accNo, double amount) { findAccount(accNo)->withdraw(amount); }
+
+    void transfer(int from, int to, double amount) {
+        Account* src = findAccount(from);
+        Account* dst = findAccount(to);
+        src->withdraw(amount);
+        dst->deposit(amount);
+    }
+
+    void showBalance(int accNo) {
+        Account* acc = findAccount(accNo);
+        cout << "  " << acc->getHolderName() << " (" << acc->getAccountType()
+             << ") balance: Rs. " << fixed << setprecision(2) << acc->getBalance() << '\n';
+    }
+
+    void displayAll() const {
+        if (accounts.empty()) { cout << "  No accounts available.\n"; return; }
+        cout << left << setw(10) << "Acc No" << setw(22) << "Holder"
+             << setw(12) << "Type" << right << setw(14) << "Balance" << '\n';
+        cout << string(58, '-') << '\n';
+        for (const auto& acc : accounts) acc->display();
+    }
+
+    void monthEndProcessing() {
+        for (auto& acc : accounts) acc->applyMonthEnd();
+    }
+};
+
+template <typename T>
+T readValue(const string& prompt) {
+    T value;
+    while (true) {
+        cout << prompt;
+        if (cin >> value) return value;
+        cin.clear();
+        cin.ignore(numeric_limits<streamsize>::max(), '\n');
+        cout << "  Invalid input. Please try again.\n";
+    }
+}
+
+string readLine(const string& prompt) {
+    cout << prompt;
+    cin >> ws;
+    string s;
+    getline(cin, s);
+    return s;
+}
+
+void showMenu() {
+    cout << "\n===== BANK ACCOUNT MANAGEMENT SYSTEM =====\n"
+         << " 1. Open account\n"
+         << " 2. Deposit\n"
+         << " 3. Withdraw\n"
+         << " 4. Transfer\n"
+         << " 5. Check balance\n"
+         << " 6. Display all accounts\n"
+         << " 7. Month-end processing\n"
+         << " 0. Exit\n";
+}
+
+int main() {
+    Bank bank;
+    int choice;
+
+    do {
+        showMenu();
+        choice = readValue<int>("Enter choice: ");
+
+        try {
+            switch (choice) {
+            case 1: {
+                int type = readValue<int>("Account type (1 = Savings, 2 = Current): ");
+                if (type != 1 && type != 2) { cout << "  Invalid account type.\n"; break; }
+                int accNo      = readValue<int>("Account number: ");
+                string name    = readLine("Holder name: ");
+                double opening = readValue<double>("Opening balance: ");
+                bank.openAccount(type, accNo, name, opening);
+                cout << "  Account opened successfully.\n";
+                break;
+            }
+            case 2: {
+                int accNo = readValue<int>("Account number: ");
+                double amt = readValue<double>("Amount to deposit: ");
+                bank.deposit(accNo, amt);
+                cout << "  Deposit successful.\n";
+                break;
+            }
+            case 3: {
+                int accNo = readValue<int>("Account number: ");
+                double amt = readValue<double>("Amount to withdraw: ");
+                bank.withdraw(accNo, amt);
+                cout << "  Withdrawal successful.\n";
+                break;
+            }
+            case 4: {
+                int from = readValue<int>("From account: ");
+                int to   = readValue<int>("To account: ");
+                double amt = readValue<double>("Amount to transfer: ");
+                bank.transfer(from, to, amt);
+                cout << "  Transfer successful.\n";
+                break;
+            }
+            case 5: {
+                int accNo = readValue<int>("Account number: ");
+                bank.showBalance(accNo);
+                break;
+            }
+            case 6:
+                bank.displayAll();
+                break;
+            case 7:
+                bank.monthEndProcessing();
+                break;
+            case 0:
+                cout << "Thank you for banking with us.\n";
+                break;
+            default:
+                cout << "  Invalid choice.\n";
+            }
+        }
+        catch (const BankException& e) {
+            cout << "  Error: " << e.what() << '\n';
+        }
+        catch (const exception& e) {
+            cout << "  Unexpected error: " << e.what() << '\n';
+        }
+    } while (choice != 0);
+
+    return 0;
+}
